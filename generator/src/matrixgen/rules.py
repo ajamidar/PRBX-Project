@@ -1,14 +1,4 @@
-"""Row-wise matrix rules following Carpenter, Just & Shell (1990).
-
-v1 includes four rules:
-- ConstantInRow: same value across a row, changing between rows.
-- QuantitativeProgression: steady ordinal step (+1/-1, and +/-2 on domains of size >= 5).
-- DistributionOfThree: the same 3 values in each row, shifted cyclically (3x3 Latin square).
-- ArithmeticRule: cell3 = cell1 + cell2 or cell1 - cell2 on size and count.
-
-ArithmeticRule inherits from BinaryCellRule (`cell3 = combine(cell1, cell2)`), so
-future pattern/overlay rules like XOR or AND can plug in by implementing `combine()`.
-"""
+"""Row-wise matrix generation rules (Carpenter, Just & Shell, 1990)."""
 
 from __future__ import annotations
 
@@ -33,127 +23,113 @@ from matrixgen.config import (
     AttributeValue,
     RuleType,
     get_attribute_spec,
-    is_exact_domain_member,
+    in_domain,
 )
 
 RowTriple = tuple[AttributeValue, AttributeValue, AttributeValue]
 MatrixValues = tuple[RowTriple, RowTriple, RowTriple]
 
 
-def _validate_domain_sequence(domain: Sequence[AttributeValue]) -> tuple[AttributeValue, ...]:
+def _check_domain(domain: Sequence[AttributeValue]) -> tuple[AttributeValue, ...]:
     if not domain:
-        raise ValueError("Attribute domain must not be empty.")
+        raise ValueError("Domain cannot be empty.")
     if any(isinstance(v, bool) for v in domain):
-        raise ValueError("Attribute domain must not contain boolean values.")
-    unique_typed = {(type(v), v) for v in domain}
-    if len(unique_typed) != len(domain):
-        raise ValueError(f"Attribute domain contains duplicate values: {domain!r}")
+        raise ValueError("Domain cannot contain boolean values.")
+    if len({(type(v), v) for v in domain}) != len(domain):
+        raise ValueError(f"Domain contains duplicates: {domain!r}")
     return tuple(domain)
 
 
-def _exact_index(value: AttributeValue, domain: Sequence[AttributeValue]) -> int | None:
-    """Find `value` in `domain`, matching exact type so bools don't match ints."""
-    for idx, candidate in enumerate(domain):
-        if type(value) is type(candidate) and value == candidate:
+def _index_in_domain(value: AttributeValue, domain: Sequence[AttributeValue]) -> int | None:
+    for idx, item in enumerate(domain):
+        if type(value) is type(item) and value == item:
             return idx
     return None
 
 
-def _all_non_bool_values(values: Sequence[AttributeValue]) -> bool:
+def _no_bools(values: Sequence[AttributeValue]) -> bool:
     return not any(isinstance(v, bool) for v in values)
 
 
 class Rule(ABC):
-    """Base interface for a row-wise rule acting on one attribute."""
+    """Base class for row-wise rules applied to a single attribute."""
 
     @property
     @abstractmethod
-    def rule_type(self) -> RuleType:
-        """Enum tag used for difficulty lookup and JSON export."""
+    def rule_type(self) -> RuleType: ...
 
     @property
     def weight(self) -> float:
-        """Difficulty contribution pulled from config.RULE_WEIGHTS."""
         return RULE_WEIGHTS[self.rule_type]
 
     def params(self) -> dict[str, Any]:
-        """Extra rule parameters (e.g. step or operator) for item JSON metadata."""
         return {}
 
     @abstractmethod
-    def applies_to(self, attribute: str | AttributeName | AttributeSpec) -> bool:
-        """Check whether this rule makes sense for the given attribute."""
+    def applies_to(self, attribute: str | AttributeName | AttributeSpec) -> bool: ...
 
     @abstractmethod
     def generate_row_values(
         self,
         rng: random.Random,
         domain: Sequence[AttributeValue],
-    ) -> RowTriple:
-        """Pick 3 values for a single row using `rng`."""
+    ) -> RowTriple: ...
 
     @abstractmethod
     def consistent(
         self,
         row_values: Sequence[AttributeValue],
         domain: Sequence[AttributeValue] | None = None,
-    ) -> bool:
-        """Check whether a 3-cell row follows this rule."""
+    ) -> bool: ...
 
     def generate_matrix_values(
         self,
         rng: random.Random,
         domain: Sequence[AttributeValue],
     ) -> MatrixValues:
-        """Generate values for all 3 rows of a matrix.
-
-        Subclasses override this when rows have to coordinate with each other
-        (e.g. distinct row constants, shared step direction, or Latin-square shifts).
-        """
-        r0 = self.generate_row_values(rng, domain)
-        r1 = self.generate_row_values(rng, domain)
-        r2 = self.generate_row_values(rng, domain)
-        return (r0, r1, r2)
+        return (
+            self.generate_row_values(rng, domain),
+            self.generate_row_values(rng, domain),
+            self.generate_row_values(rng, domain),
+        )
 
     @abstractmethod
     def consistent_matrix(
         self,
         rows: Sequence[Sequence[AttributeValue]],
         domain: Sequence[AttributeValue] | None = None,
-    ) -> bool:
-        """Check all 3 rows together (allowing row 2 to have just 2 visible cells)."""
+    ) -> bool: ...
 
 
 class ConstantInRow(Rule):
-    """Each row holds a single value across all 3 columns, but rows differ from one another."""
+    """Same value across each row, varying between rows."""
 
     @property
     def rule_type(self) -> RuleType:
         return RuleType.CONSTANT_IN_ROW
 
     def applies_to(self, attribute: str | AttributeName | AttributeSpec) -> bool:
-        spec = get_attribute_spec(attribute)
-        return len(spec.domain) >= MIN_DISTINCT_ROWS_FOR_CONSTANT
+        return len(get_attribute_spec(attribute).domain) >= MIN_DISTINCT_ROWS_FOR_CONSTANT
 
     def generate_row_values(
         self,
         rng: random.Random,
         domain: Sequence[AttributeValue],
     ) -> RowTriple:
-        clean_domain = _validate_domain_sequence(domain)
-        chosen = rng.choice(clean_domain)
-        return (chosen, chosen, chosen)
+        clean = _check_domain(domain)
+        val = rng.choice(clean)
+        return (val, val, val)
 
     def consistent(
         self,
         row_values: Sequence[AttributeValue],
         domain: Sequence[AttributeValue] | None = None,
     ) -> bool:
-        if len(row_values) != ROW_LENGTH or not _all_non_bool_values(row_values):
+        if len(row_values) != ROW_LENGTH or not _no_bools(row_values):
             return False
         if domain is not None:
-            clean_domain = _validate_domain_sequence(domain)
-            if not all(is_exact_domain_member(v, clean_domain) for v in row_values):
+            clean = _check_domain(domain)
+            if not all(in_domain(v, clean) for v in row_values):
                 return False
         v0, v1, v2 = row_values[0], row_values[1], row_values[2]
         return type(v0) is type(v1) is type(v2) and v0 == v1 == v2
@@ -163,27 +139,21 @@ class ConstantInRow(Rule):
         rng: random.Random,
         domain: Sequence[AttributeValue],
     ) -> MatrixValues:
-        clean_domain = _validate_domain_sequence(domain)
-        if len(clean_domain) < MIN_DISTINCT_ROWS_FOR_CONSTANT:
-            raise ValueError(
-                f"ConstantInRow requires at least {MIN_DISTINCT_ROWS_FOR_CONSTANT} "
-                f"domain values to vary across rows, got {len(clean_domain)}."
-            )
-        if len(clean_domain) >= GRID_ROWS:
-            # Give each row its own value so it's obviously an active row rule
-            # rather than an untouched background attribute.
-            row_consts = rng.sample(list(clean_domain), GRID_ROWS)
+        clean = _check_domain(domain)
+        if len(clean) < MIN_DISTINCT_ROWS_FOR_CONSTANT:
+            raise ValueError(f"ConstantInRow needs at least 2 domain values, got {len(clean)}.")
+        if len(clean) >= GRID_ROWS:
+            chosen = rng.sample(list(clean), GRID_ROWS)
         else:
-            # Fallback for 2-element custom domains in tests: make sure both values appear.
-            v_a, v_b = clean_domain[0], clean_domain[1]
-            dup = rng.choice((v_a, v_b))
-            other = v_b if (type(dup) is type(v_a) and dup == v_a) else v_a
-            row_consts = [dup, dup, other]
-            rng.shuffle(row_consts)
+            a, b = clean[0], clean[1]
+            dup = rng.choice((a, b))
+            other = b if (type(dup) is type(a) and dup == a) else a
+            chosen = [dup, dup, other]
+            rng.shuffle(chosen)
         return (
-            (row_consts[0], row_consts[0], row_consts[0]),
-            (row_consts[1], row_consts[1], row_consts[1]),
-            (row_consts[2], row_consts[2], row_consts[2]),
+            (chosen[0], chosen[0], chosen[0]),
+            (chosen[1], chosen[1], chosen[1]),
+            (chosen[2], chosen[2], chosen[2]),
         )
 
     def consistent_matrix(
@@ -193,32 +163,29 @@ class ConstantInRow(Rule):
     ) -> bool:
         if len(rows) != GRID_ROWS:
             return False
-        clean_domain = _validate_domain_sequence(domain) if domain is not None else None
-        if not self.consistent(rows[0], clean_domain) or not self.consistent(rows[1], clean_domain):
+        clean = _check_domain(domain) if domain is not None else None
+        if not self.consistent(rows[0], clean) or not self.consistent(rows[1], clean):
             return False
 
-        last_row = rows[2]
-        if len(last_row) == ROW_LENGTH:
-            if not self.consistent(last_row, clean_domain):
+        last = rows[2]
+        if len(last) == ROW_LENGTH:
+            if not self.consistent(last, clean):
                 return False
-        elif len(last_row) == PARTIAL_ROW_LENGTH:
-            if not _all_non_bool_values(last_row):
+        elif len(last) == PARTIAL_ROW_LENGTH:
+            if not _no_bools(last):
                 return False
-            if clean_domain is not None and not all(
-                is_exact_domain_member(v, clean_domain) for v in last_row
-            ):
+            if clean is not None and not all(in_domain(v, clean) for v in last):
                 return False
-            if not (type(last_row[0]) is type(last_row[1]) and last_row[0] == last_row[1]):
+            if not (type(last[0]) is type(last[1]) and last[0] == last[1]):
                 return False
         else:
             return False
 
-        distinct_rows = {(type(r[0]), r[0]) for r in rows}
-        return len(distinct_rows) >= MIN_DISTINCT_ROWS_FOR_CONSTANT
+        return len({(type(r[0]), r[0]) for r in rows}) >= MIN_DISTINCT_ROWS_FOR_CONSTANT
 
 
 class QuantitativeProgression(Rule):
-    """Constant step along an ordinal domain without wrapping around at the ends."""
+    """Fixed step along an ordinal domain without wrapping at the ends."""
 
     def __init__(
         self,
@@ -226,21 +193,16 @@ class QuantitativeProgression(Rule):
         domain: Sequence[AttributeValue] | None = None,
     ) -> None:
         if step is not None and (isinstance(step, bool) or step not in ALLOWED_PROGRESSION_STEPS):
-            raise ValueError(
-                f"Progression step must be one of {ALLOWED_PROGRESSION_STEPS} "
-                f"or None, got {step!r}."
-            )
-        self._step: int | None = step
-        self._domain: tuple[AttributeValue, ...] | None = (
-            _validate_domain_sequence(domain) if domain is not None else None
-        )
+            raise ValueError(f"Invalid progression step {step!r}.")
+        self._step = step
+        self._domain = _check_domain(domain) if domain is not None else None
         if (
             self._step is not None
             and self._domain is not None
             and not self.permitted_steps(self._domain)
         ):
             raise ValueError(
-                f"Domain of length {len(self._domain)} cannot accommodate step={self._step}."
+                f"Step {self._step} does not fit in domain of size {len(self._domain)}."
             )
 
     @property
@@ -255,71 +217,51 @@ class QuantitativeProgression(Rule):
         return {"step": self._step} if self._step is not None else {}
 
     def permitted_steps(self, domain: Sequence[AttributeValue]) -> tuple[int, ...]:
-        """Return steps that can fit 3 cells inside `domain` without going out of bounds."""
-        clean = _validate_domain_sequence(domain)
+        clean = _check_domain(domain)
         candidates = (self._step,) if self._step is not None else ALLOWED_PROGRESSION_STEPS
-        return tuple(step for step in candidates if len(clean) >= 1 + (ROW_LENGTH - 1) * abs(step))
+        return tuple(s for s in candidates if len(clean) >= 1 + (ROW_LENGTH - 1) * abs(s))
 
     def applies_to(self, attribute: str | AttributeName | AttributeSpec) -> bool:
         spec = get_attribute_spec(attribute)
-        if spec.kind is not AttributeKind.ORDINAL:
-            return False
-        return len(self.permitted_steps(spec.domain)) > 0
+        return spec.kind is AttributeKind.ORDINAL and len(self.permitted_steps(spec.domain)) > 0
 
-    def _valid_rows_for_step(
+    def _rows_for_step(
         self,
         clean_domain: tuple[AttributeValue, ...],
         step: int,
     ) -> list[RowTriple]:
-        rows: list[RowTriple] = []
+        out: list[RowTriple] = []
         for start in range(len(clean_domain)):
             end = start + (ROW_LENGTH - 1) * step
             if 0 <= end < len(clean_domain):
-                rows.append(
-                    (
-                        clean_domain[start],
-                        clean_domain[start + step],
-                        clean_domain[end],
-                    )
-                )
-        return rows
+                out.append((clean_domain[start], clean_domain[start + step], clean_domain[end]))
+        return out
 
     def generate_row_values(
         self,
         rng: random.Random,
         domain: Sequence[AttributeValue],
     ) -> RowTriple:
-        clean_domain = _validate_domain_sequence(domain)
-        steps = self.permitted_steps(clean_domain)
+        clean = _check_domain(domain)
+        steps = self.permitted_steps(clean)
         if not steps:
-            raise ValueError(
-                f"No permitted progression steps for domain of length {len(clean_domain)} "
-                f"(requested step={self._step!r})."
-            )
-        chosen_step = rng.choice(steps)
-        valid_rows = self._valid_rows_for_step(clean_domain, chosen_step)
-        return rng.choice(valid_rows)
+            raise ValueError(f"No valid progression step fits domain of length {len(clean)}.")
+        step = rng.choice(steps)
+        return rng.choice(self._rows_for_step(clean, step))
 
-    def _infer_row_step(
+    def _infer_step(
         self,
         row_values: Sequence[AttributeValue],
         domain: Sequence[AttributeValue] | None = None,
     ) -> int | None:
-        if len(row_values) not in (PARTIAL_ROW_LENGTH, ROW_LENGTH):
-            return None
-        if not _all_non_bool_values(row_values):
+        if len(row_values) not in (PARTIAL_ROW_LENGTH, ROW_LENGTH) or not _no_bools(row_values):
             return None
 
-        eff_domain: tuple[AttributeValue, ...] | None = None
-        if domain is not None:
-            eff_domain = _validate_domain_sequence(domain)
-        elif self._domain is not None:
-            eff_domain = self._domain
-
+        eff_domain = _check_domain(domain) if domain is not None else self._domain
         if eff_domain is not None:
             indices: list[int] = []
             for val in row_values:
-                idx = _exact_index(val, eff_domain)
+                idx = _index_in_domain(val, eff_domain)
                 if idx is None:
                     return None
                 indices.append(idx)
@@ -330,27 +272,24 @@ class QuantitativeProgression(Rule):
                 0 <= indices[1] + step < len(eff_domain)
             ):
                 return None
-        else:
-            # If the caller didn't pass a domain to `consistent(row_values)`, handle
-            # orientation degrees (0, 45, 90, 135) and plain integer sequences sensibly.
-            if all(is_exact_domain_member(v, ORIENTATIONS) for v in row_values) and any(
-                type(v) is int and v >= ORIENTATIONS[1] for v in row_values
-            ):
-                valid_idx = [ORIENTATIONS.index(v) for v in row_values if isinstance(v, int)]
-                step = valid_idx[1] - valid_idx[0]
-                if len(valid_idx) == ROW_LENGTH and (valid_idx[2] - valid_idx[1]) != step:
-                    return None
-                if len(valid_idx) == PARTIAL_ROW_LENGTH and not (
-                    0 <= valid_idx[1] + step < len(ORIENTATIONS)
-                ):
-                    return None
-            elif all(type(v) is int for v in row_values):
-                int_vals = [int(v) for v in row_values if type(v) is int]
-                step = int_vals[1] - int_vals[0]
-                if len(int_vals) == ROW_LENGTH and (int_vals[2] - int_vals[1]) != step:
-                    return None
-            else:
+        elif all(in_domain(v, ORIENTATIONS) for v in row_values) and any(
+            type(v) is int and v >= ORIENTATIONS[1] for v in row_values
+        ):
+            idx_list = [ORIENTATIONS.index(v) for v in row_values if isinstance(v, int)]
+            step = idx_list[1] - idx_list[0]
+            if len(idx_list) == ROW_LENGTH and (idx_list[2] - idx_list[1]) != step:
                 return None
+            if len(idx_list) == PARTIAL_ROW_LENGTH and not (
+                0 <= idx_list[1] + step < len(ORIENTATIONS)
+            ):
+                return None
+        elif all(type(v) is int for v in row_values):
+            ints = [int(v) for v in row_values if type(v) is int]
+            step = ints[1] - ints[0]
+            if len(ints) == ROW_LENGTH and (ints[2] - ints[1]) != step:
+                return None
+        else:
+            return None
 
         if step not in ALLOWED_PROGRESSION_STEPS:
             return None
@@ -363,35 +302,28 @@ class QuantitativeProgression(Rule):
         row_values: Sequence[AttributeValue],
         domain: Sequence[AttributeValue] | None = None,
     ) -> bool:
-        if len(row_values) != ROW_LENGTH:
-            return False
-        return self._infer_row_step(row_values, domain=domain) is not None
+        return len(row_values) == ROW_LENGTH and self._infer_step(row_values, domain) is not None
 
     def generate_matrix_values(
         self,
         rng: random.Random,
         domain: Sequence[AttributeValue],
     ) -> MatrixValues:
-        clean_domain = _validate_domain_sequence(domain)
-        steps = self.permitted_steps(clean_domain)
+        clean = _check_domain(domain)
+        steps = self.permitted_steps(clean)
         if not steps:
-            raise ValueError(
-                f"No permitted progression steps for domain of length {len(clean_domain)} "
-                f"(requested step={self._step!r})."
-            )
-        # Keep the same step across all 3 rows so the direction doesn't flip mid-matrix.
+            raise ValueError(f"No valid progression step fits domain of length {len(clean)}.")
         chosen_step = rng.choice(steps)
-        valid_rows = self._valid_rows_for_step(clean_domain, chosen_step)
-        if len(valid_rows) >= GRID_ROWS:
-            picked = rng.sample(valid_rows, GRID_ROWS)
+        candidates = self._rows_for_step(clean, chosen_step)
+        if len(candidates) >= GRID_ROWS:
+            picked = rng.sample(candidates, GRID_ROWS)
             return (picked[0], picked[1], picked[2])
-        if len(valid_rows) == 2:
-            dup_idx = rng.randrange(2)
-            other_idx = 1 - dup_idx
-            rows_list = [valid_rows[dup_idx], valid_rows[dup_idx], valid_rows[other_idx]]
+        if len(candidates) == 2:
+            dup = rng.randrange(2)
+            rows_list = [candidates[dup], candidates[dup], candidates[1 - dup]]
             rng.shuffle(rows_list)
             return (rows_list[0], rows_list[1], rows_list[2])
-        return (valid_rows[0], valid_rows[0], valid_rows[0])
+        return (candidates[0], candidates[0], candidates[0])
 
     def consistent_matrix(
         self,
@@ -404,32 +336,21 @@ class QuantitativeProgression(Rule):
             return False
         if len(rows[2]) not in (PARTIAL_ROW_LENGTH, ROW_LENGTH):
             return False
-
-        s0 = self._infer_row_step(rows[0], domain=domain)
-        s1 = self._infer_row_step(rows[1], domain=domain)
-        s2 = self._infer_row_step(rows[2], domain=domain)
-        if s0 is None or s1 is None or s2 is None:
-            return False
-        return s0 == s1 == s2
+        s0 = self._infer_step(rows[0], domain)
+        s1 = self._infer_step(rows[1], domain)
+        s2 = self._infer_step(rows[2], domain)
+        return s0 is not None and s0 == s1 == s2
 
 
 class DistributionOfThree(Rule):
-    """Each row shows the same 3 values in a different cyclic shift.
-
-    For a 3x3 grid, permuting the 3 cyclic shifts `(a, b, c)`, `(b, c, a)`, and
-    `(c, a, b)` produces every possible 3x3 Latin square on those 3 values, so
-    every column automatically contains all 3 values too.
-    """
+    """Same 3 values in every row under distinct cyclic shifts (3x3 Latin square)."""
 
     def __init__(self, subset: Sequence[AttributeValue] | None = None) -> None:
         if subset is not None:
-            clean_subset = _validate_domain_sequence(subset)
-            if len(clean_subset) != DISTRIBUTION_SUBSET_SIZE:
-                raise ValueError(
-                    f"DistributionOfThree subset must contain exactly "
-                    f"{DISTRIBUTION_SUBSET_SIZE} distinct values, got {len(clean_subset)}."
-                )
-            self._subset: tuple[AttributeValue, ...] | None = clean_subset
+            clean = _check_domain(subset)
+            if len(clean) != DISTRIBUTION_SUBSET_SIZE:
+                raise ValueError(f"Subset must have {DISTRIBUTION_SUBSET_SIZE} values.")
+            self._subset: tuple[AttributeValue, ...] | None = clean
         else:
             self._subset = None
 
@@ -451,66 +372,53 @@ class DistributionOfThree(Rule):
         if len(spec.domain) < DISTRIBUTION_SUBSET_SIZE:
             return False
         if self._subset is not None:
-            return all(is_exact_domain_member(v, spec.domain) for v in self._subset)
+            return all(in_domain(v, spec.domain) for v in self._subset)
         return True
 
     @staticmethod
-    def _cyclic_shifts(base: tuple[AttributeValue, ...]) -> tuple[RowTriple, RowTriple, RowTriple]:
-        v0, v1, v2 = base[0], base[1], base[2]
-        return (
-            (v0, v1, v2),
-            (v1, v2, v0),
-            (v2, v0, v1),
-        )
+    def _shifts(base: Sequence[AttributeValue]) -> tuple[RowTriple, RowTriple, RowTriple]:
+        a, b, c = base[0], base[1], base[2]
+        return ((a, b, c), (b, c, a), (c, a, b))
 
-    def _resolve_base_triple(
+    def _pick_base(
         self,
         rng: random.Random,
         clean_domain: tuple[AttributeValue, ...],
-    ) -> tuple[AttributeValue, AttributeValue, AttributeValue]:
+    ) -> RowTriple:
         if len(clean_domain) < DISTRIBUTION_SUBSET_SIZE:
-            raise ValueError(
-                f"DistributionOfThree requires at least {DISTRIBUTION_SUBSET_SIZE} "
-                f"domain values, got {len(clean_domain)}."
-            )
+            raise ValueError("Domain needs at least 3 values for DistributionOfThree.")
         if self._subset is not None:
-            if not all(is_exact_domain_member(v, clean_domain) for v in self._subset):
-                raise ValueError(
-                    f"Configured subset {self._subset!r} is not contained in "
-                    f"domain {clean_domain!r}."
-                )
+            if not all(in_domain(v, clean_domain) for v in self._subset):
+                raise ValueError(f"Subset {self._subset!r} not in domain {clean_domain!r}.")
             return (self._subset[0], self._subset[1], self._subset[2])
-        sampled = rng.sample(list(clean_domain), DISTRIBUTION_SUBSET_SIZE)
-        return (sampled[0], sampled[1], sampled[2])
+        picked = rng.sample(list(clean_domain), DISTRIBUTION_SUBSET_SIZE)
+        return (picked[0], picked[1], picked[2])
 
     def generate_row_values(
         self,
         rng: random.Random,
         domain: Sequence[AttributeValue],
     ) -> RowTriple:
-        clean_domain = _validate_domain_sequence(domain)
-        base = self._resolve_base_triple(rng, clean_domain)
-        shifts = self._cyclic_shifts(base)
-        return rng.choice(shifts)
+        clean = _check_domain(domain)
+        return rng.choice(self._shifts(self._pick_base(rng, clean)))
 
     def consistent(
         self,
         row_values: Sequence[AttributeValue],
         domain: Sequence[AttributeValue] | None = None,
     ) -> bool:
-        if len(row_values) != ROW_LENGTH or not _all_non_bool_values(row_values):
+        if len(row_values) != ROW_LENGTH or not _no_bools(row_values):
             return False
         if domain is not None:
-            clean_domain = _validate_domain_sequence(domain)
-            if not all(is_exact_domain_member(v, clean_domain) for v in row_values):
+            clean = _check_domain(domain)
+            if not all(in_domain(v, clean) for v in row_values):
                 return False
-        typed_items = tuple((type(v), v) for v in row_values)
-        if len(set(typed_items)) != DISTRIBUTION_SUBSET_SIZE:
+        typed = tuple((type(v), v) for v in row_values)
+        if len(set(typed)) != DISTRIBUTION_SUBSET_SIZE:
             return False
         if self._subset is not None:
-            shifts = self._cyclic_shifts(self._subset)
-            typed_shifts = {tuple((type(v), v) for v in s) for s in shifts}
-            return typed_items in typed_shifts
+            allowed = {tuple((type(v), v) for v in s) for s in self._shifts(self._subset)}
+            return typed in allowed
         return True
 
     def generate_matrix_values(
@@ -518,11 +426,10 @@ class DistributionOfThree(Rule):
         rng: random.Random,
         domain: Sequence[AttributeValue],
     ) -> MatrixValues:
-        clean_domain = _validate_domain_sequence(domain)
-        base = self._resolve_base_triple(rng, clean_domain)
-        shifts_list = list(self._cyclic_shifts(base))
-        rng.shuffle(shifts_list)
-        return (shifts_list[0], shifts_list[1], shifts_list[2])
+        clean = _check_domain(domain)
+        rows = list(self._shifts(self._pick_base(rng, clean)))
+        rng.shuffle(rows)
+        return (rows[0], rows[1], rows[2])
 
     def consistent_matrix(
         self,
@@ -531,63 +438,46 @@ class DistributionOfThree(Rule):
     ) -> bool:
         if len(rows) != GRID_ROWS:
             return False
-        clean_domain = _validate_domain_sequence(domain) if domain is not None else None
-        if not self.consistent(rows[0], clean_domain) or not self.consistent(rows[1], clean_domain):
+        clean = _check_domain(domain) if domain is not None else None
+        if not self.consistent(rows[0], clean) or not self.consistent(rows[1], clean):
             return False
 
-        r0: RowTriple = (rows[0][0], rows[0][1], rows[0][2])
-        shifts = self._cyclic_shifts(r0)
-        typed_shifts = [tuple((type(v), v) for v in s) for s in shifts]
-        typed_r0 = typed_shifts[0]
-        typed_r1 = tuple((type(v), v) for v in rows[1])
-
-        if typed_r1 == typed_r0 or typed_r1 not in typed_shifts:
+        shifts = [tuple((type(v), v) for v in s) for s in self._shifts(rows[0])]
+        r0, r1 = shifts[0], tuple((type(v), v) for v in rows[1])
+        if r1 == r0 or r1 not in shifts:
             return False
 
-        remaining_typed = next(s for s in typed_shifts if s != typed_r0 and s != typed_r1)
-        last_row = rows[2]
-        if len(last_row) == ROW_LENGTH:
-            if not self.consistent(last_row, clean_domain):
+        expected = next(s for s in shifts if s != r0 and s != r1)
+        last = rows[2]
+        if len(last) == ROW_LENGTH:
+            return self.consistent(last, clean) and tuple((type(v), v) for v in last) == expected
+        if len(last) == PARTIAL_ROW_LENGTH:
+            if not _no_bools(last):
                 return False
-            return tuple((type(v), v) for v in last_row) == remaining_typed
-        if len(last_row) == PARTIAL_ROW_LENGTH:
-            if not _all_non_bool_values(last_row):
+            if clean is not None and not all(in_domain(v, clean) for v in last):
                 return False
-            if clean_domain is not None and not all(
-                is_exact_domain_member(v, clean_domain) for v in last_row
-            ):
-                return False
-            return tuple((type(v), v) for v in last_row) == remaining_typed[:PARTIAL_ROW_LENGTH]
+            return tuple((type(v), v) for v in last) == expected[:PARTIAL_ROW_LENGTH]
         return False
 
 
 class BinaryCellRule(Rule, ABC):
-    """Shared base for rules of the form `cell3 = combine(cell1, cell2)`.
-
-    Used by ArithmeticRule now, and makes it trivial to add XOR / AND / OR pattern
-    rules later by just writing `combine()` and `applies_to()`.
-    """
+    """Base for `cell3 = combine(cell1, cell2)` rules (arithmetic now; XOR/AND later)."""
 
     @abstractmethod
     def combine(
         self,
         first: AttributeValue,
         second: AttributeValue,
-    ) -> AttributeValue | None:
-        """Compute cell 3 from cells 1 and 2, or return None if the types don't apply."""
+    ) -> AttributeValue | None: ...
 
-    def valid_triples(
-        self,
-        domain: Sequence[AttributeValue],
-    ) -> list[RowTriple]:
-        """List every `(c1, c2, c3)` triple where all three values stay inside `domain`."""
-        clean_domain = _validate_domain_sequence(domain)
+    def valid_triples(self, domain: Sequence[AttributeValue]) -> list[RowTriple]:
+        clean = _check_domain(domain)
         triples: list[RowTriple] = []
-        for first in clean_domain:
-            for second in clean_domain:
-                third = self.combine(first, second)
-                if third is not None and is_exact_domain_member(third, clean_domain):
-                    triples.append((first, second, third))
+        for a in clean:
+            for b in clean:
+                c = self.combine(a, b)
+                if c is not None and in_domain(c, clean):
+                    triples.append((a, b, c))
         return triples
 
     def generate_row_values(
@@ -597,9 +487,7 @@ class BinaryCellRule(Rule, ABC):
     ) -> RowTriple:
         triples = self.valid_triples(domain)
         if not triples:
-            raise ValueError(
-                f"{type(self).__name__} has no valid in-domain triples for domain {domain!r}."
-            )
+            raise ValueError(f"No valid triples in domain {domain!r}.")
         return rng.choice(triples)
 
     def consistent(
@@ -607,18 +495,14 @@ class BinaryCellRule(Rule, ABC):
         row_values: Sequence[AttributeValue],
         domain: Sequence[AttributeValue] | None = None,
     ) -> bool:
-        if len(row_values) != ROW_LENGTH or not _all_non_bool_values(row_values):
+        if len(row_values) != ROW_LENGTH or not _no_bools(row_values):
             return False
         if domain is not None:
-            clean_domain = _validate_domain_sequence(domain)
-            if not all(is_exact_domain_member(v, clean_domain) for v in row_values):
+            clean = _check_domain(domain)
+            if not all(in_domain(v, clean) for v in row_values):
                 return False
-        expected = self.combine(row_values[0], row_values[1])
-        return (
-            expected is not None
-            and type(expected) is type(row_values[2])
-            and expected == row_values[2]
-        )
+        out = self.combine(row_values[0], row_values[1])
+        return out is not None and type(out) is type(row_values[2]) and out == row_values[2]
 
     def generate_matrix_values(
         self,
@@ -627,12 +511,10 @@ class BinaryCellRule(Rule, ABC):
     ) -> MatrixValues:
         triples = self.valid_triples(domain)
         if not triples:
-            raise ValueError(
-                f"{type(self).__name__} has no valid in-domain triples for domain {domain!r}."
-            )
+            raise ValueError(f"No valid triples in domain {domain!r}.")
         if len(triples) >= GRID_ROWS:
-            # Pick 3 distinct triples so we don't repeat e.g. (1, 2, 3) across rows,
-            # which could otherwise look like a +1 progression.
+            # Sample without replacement so rows don't all pick (1, 2, 3) or (3, 2, 1)
+            # and collide with QuantitativeProgression.
             picked = rng.sample(triples, GRID_ROWS)
             return (picked[0], picked[1], picked[2])
         picked = [rng.choice(triples) for _ in range(GRID_ROWS)]
@@ -645,42 +527,29 @@ class BinaryCellRule(Rule, ABC):
     ) -> bool:
         if len(rows) != GRID_ROWS:
             return False
-        clean_domain = _validate_domain_sequence(domain) if domain is not None else None
-        if not self.consistent(rows[0], clean_domain) or not self.consistent(rows[1], clean_domain):
+        clean = _check_domain(domain) if domain is not None else None
+        if not self.consistent(rows[0], clean) or not self.consistent(rows[1], clean):
             return False
-
-        last_row = rows[2]
-        if len(last_row) == ROW_LENGTH:
-            return self.consistent(last_row, clean_domain)
-        if len(last_row) == PARTIAL_ROW_LENGTH:
-            if not _all_non_bool_values(last_row):
+        last = rows[2]
+        if len(last) == ROW_LENGTH:
+            return self.consistent(last, clean)
+        if len(last) == PARTIAL_ROW_LENGTH:
+            if not _no_bools(last):
                 return False
-            if clean_domain is not None and not all(
-                is_exact_domain_member(v, clean_domain) for v in last_row
-            ):
+            if clean is not None and not all(in_domain(v, clean) for v in last):
                 return False
-            predicted = self.combine(last_row[0], last_row[1])
-            if predicted is None:
-                return False
-            return clean_domain is None or is_exact_domain_member(predicted, clean_domain)
+            pred = self.combine(last[0], last[1])
+            return pred is not None and (clean is None or in_domain(pred, clean))
         return False
 
 
 class ArithmeticRule(BinaryCellRule):
-    """Row arithmetic (`cell3 = cell1 + cell2` or `cell1 - cell2`) on `count` and `size`.
-
-    If `operator` is left as `None`, generation picks `+` or `-` via `rng` (and keeps
-    that same operator for all 3 rows), while consistency checks accept either `+` or `-`
-    as long as all 3 rows agree on which one is being used.
-    """
+    """Row addition or subtraction (`cell3 = cell1 +/- cell2`) for `size` and `count`."""
 
     def __init__(self, operator: str | None = None) -> None:
         if operator is not None and operator not in ARITHMETIC_OPERATORS:
-            raise ValueError(
-                f"ArithmeticRule operator must be one of {ARITHMETIC_OPERATORS} or None, "
-                f"got {operator!r}."
-            )
-        self._operator: str | None = operator
+            raise ValueError(f"Invalid operator {operator!r}; expected '+' or '-'.")
+        self._operator = operator
 
     @property
     def operator(self) -> str | None:
@@ -693,48 +562,37 @@ class ArithmeticRule(BinaryCellRule):
     def params(self) -> dict[str, Any]:
         return {"operator": self._operator} if self._operator is not None else {}
 
-    @staticmethod
-    def _apply_op(op: str, first: AttributeValue, second: AttributeValue) -> int | None:
-        if type(first) is not int or type(second) is not int:
-            return None
-        return first + second if op == "+" else first - second
-
     def combine(
         self,
         first: AttributeValue,
         second: AttributeValue,
     ) -> AttributeValue | None:
         if self._operator is None:
-            raise RuntimeError(
-                "combine() requires a concrete operator; use ArithmeticRule('+') or ('-')."
-            )
-        return self._apply_op(self._operator, first, second)
+            raise RuntimeError("combine() requires a fixed operator ('+' or '-').")
+        if type(first) is not int or type(second) is not int:
+            return None
+        return first + second if self._operator == "+" else first - second
 
-    def _bound_candidates(self) -> tuple[ArithmeticRule, ...]:
+    def _candidates(self) -> tuple[ArithmeticRule, ...]:
         if self._operator is not None:
             return (self,)
-        return tuple(ArithmeticRule(operator=op) for op in ARITHMETIC_OPERATORS)
+        return tuple(ArithmeticRule(op) for op in ARITHMETIC_OPERATORS)
 
     def applies_to(self, attribute: str | AttributeName | AttributeSpec) -> bool:
         spec = get_attribute_spec(attribute)
         if spec.kind is not AttributeKind.ORDINAL or not spec.supports_arithmetic:
             return False
-        return any(
-            len(candidate.valid_triples(spec.domain)) > 0 for candidate in self._bound_candidates()
-        )
+        return any(len(c.valid_triples(spec.domain)) > 0 for c in self._candidates())
 
-    def valid_triples(
-        self,
-        domain: Sequence[AttributeValue],
-    ) -> list[RowTriple]:
+    def valid_triples(self, domain: Sequence[AttributeValue]) -> list[RowTriple]:
         if self._operator is not None:
             return super().valid_triples(domain)
-        combined: list[RowTriple] = []
-        for candidate in self._bound_candidates():
-            for triple in candidate.valid_triples(domain):
-                if triple not in combined:
-                    combined.append(triple)
-        return combined
+        merged: list[RowTriple] = []
+        for cand in self._candidates():
+            for triple in cand.valid_triples(domain):
+                if triple not in merged:
+                    merged.append(triple)
+        return merged
 
     def generate_row_values(
         self,
@@ -743,11 +601,10 @@ class ArithmeticRule(BinaryCellRule):
     ) -> RowTriple:
         if self._operator is not None:
             return super().generate_row_values(rng, domain)
-        viable = [c for c in self._bound_candidates() if c.valid_triples(domain)]
+        viable = [c for c in self._candidates() if c.valid_triples(domain)]
         if not viable:
-            raise ValueError(f"ArithmeticRule has no valid in-domain triples for {domain!r}.")
-        chosen_rule = rng.choice(viable)
-        return chosen_rule.generate_row_values(rng, domain)
+            raise ValueError(f"No valid arithmetic triples in domain {domain!r}.")
+        return rng.choice(viable).generate_row_values(rng, domain)
 
     def consistent(
         self,
@@ -755,11 +612,8 @@ class ArithmeticRule(BinaryCellRule):
         domain: Sequence[AttributeValue] | None = None,
     ) -> bool:
         if self._operator is not None:
-            return super().consistent(row_values, domain=domain)
-        return any(
-            candidate.consistent(row_values, domain=domain)
-            for candidate in self._bound_candidates()
-        )
+            return super().consistent(row_values, domain)
+        return any(c.consistent(row_values, domain) for c in self._candidates())
 
     def generate_matrix_values(
         self,
@@ -768,11 +622,10 @@ class ArithmeticRule(BinaryCellRule):
     ) -> MatrixValues:
         if self._operator is not None:
             return super().generate_matrix_values(rng, domain)
-        viable = [c for c in self._bound_candidates() if c.valid_triples(domain)]
+        viable = [c for c in self._candidates() if c.valid_triples(domain)]
         if not viable:
-            raise ValueError(f"ArithmeticRule has no valid in-domain triples for {domain!r}.")
-        chosen_rule = rng.choice(viable)
-        return chosen_rule.generate_matrix_values(rng, domain)
+            raise ValueError(f"No valid arithmetic triples in domain {domain!r}.")
+        return rng.choice(viable).generate_matrix_values(rng, domain)
 
     def consistent_matrix(
         self,
@@ -780,8 +633,5 @@ class ArithmeticRule(BinaryCellRule):
         domain: Sequence[AttributeValue] | None = None,
     ) -> bool:
         if self._operator is not None:
-            return super().consistent_matrix(rows, domain=domain)
-        return any(
-            candidate.consistent_matrix(rows, domain=domain)
-            for candidate in self._bound_candidates()
-        )
+            return super().consistent_matrix(rows, domain)
+        return any(c.consistent_matrix(rows, domain) for c in self._candidates())

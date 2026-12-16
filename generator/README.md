@@ -1,13 +1,17 @@
 # matrixgen
 
-Offline Python item generator and independent solver for original 3x3 Raven-style matrix reasoning items (MEng final-year project).
+Offline Python item generator and verifier for 3x3 Raven-style matrix reasoning problems.
 
-## Theory
+## References
 
-- **Carpenter, Just & Shell (1990)** - rule taxonomy (constant in a row, quantitative progression, distribution of three, figure addition/subtraction) and working-memory load.
-- **Embretson (1998)** - cognitive design system approach: predicting item difficulty from explicit structural features before empirical calibration.
-- **Matzen et al. (2010)** - software generation of Raven-like matrices and controlled distractor perturbations.
+- Carpenter, P. A., Just, M. A., & Shell, P. (1990). What one intelligence test measures: A theoretical account of the processing in the Raven Progressive Matrices Test. *Psychological Review*, 97(3), 404-431.
+- Embretson, S. E. (1998). A cognitive design system approach to generating valid tests: Application to abstract reasoning. *Psychological Methods*, 3(3), 380-396.
+- Matzen, L. E., Benz, Z. O., Dixon, K. R., Posey, J., Carlile, J. C., & Krogstad, T. G. (2010). Recreating Raven's: Software for systematically generating large numbers of Raven-like matrix problems with normed properties. *Behavior Research Methods*, 42(2), 525-541.
 
-## Current status
+## Development checks
 
-Phase 1 complete (`config.py`, `model.py`, `rules.py`, unit + Hypothesis tests). CLI usage and extension docs will be added in Phase 5.
+```powershell
+pytest generator/tests --cov=matrixgen
+mypy --config-file generator/pyproject.toml generator/src generator/tests
+ruff check --config generator/pyproject.toml generator/src generator/tests
+```

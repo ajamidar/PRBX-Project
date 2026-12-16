@@ -1,4 +1,4 @@
-"""Offline rule-based generator for 3x3 Raven-style matrix reasoning items."""
+"""Rule-based generator for 3x3 matrix reasoning items."""
 
 from __future__ import annotations
 
